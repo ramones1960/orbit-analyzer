@@ -214,3 +214,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# GMAT
+GMAT_R2025a/
+
+# archives
+archives/

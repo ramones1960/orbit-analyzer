@@ -10,12 +10,15 @@ import os
 import sys
 import subprocess
 import logging
+import threading
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 _gmat_loaded = False
 _gmat_module = None
+_gmat_dirty = False
+_gmat_lock = threading.Lock()
 
 
 class GmatLoader:
@@ -32,6 +35,22 @@ class GmatLoader:
         self.api_path = self.install_path / "api"
         self.startup_file = self.bin_path / "api_startup_file.txt"
         self._loaded = False
+
+    @staticmethod
+    def get_lock():
+        """Return the global GMAT API lock."""
+        return _gmat_lock
+
+    @staticmethod
+    def is_dirty():
+        """Return True if GMAT state is potentially unstable."""
+        return _gmat_dirty
+
+    @staticmethod
+    def set_dirty(dirty: bool = True):
+        """Mark GMAT state as dirty (unstable)."""
+        global _gmat_dirty
+        _gmat_dirty = dirty
 
     # ------------------------------------------------------------------
     # Public interface

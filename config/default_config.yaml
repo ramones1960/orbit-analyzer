@@ -1,0 +1,82 @@
+gmat:
+  install_path: "./GMAT_R2025a"
+
+spacecraft:
+  name: "MySatellite"
+  epoch: "01 Jan 2024 00:00:00.000"
+  date_format: "UTCGregorian"
+  coordinate_system: "EarthMJ2000Eq"
+  state_type: "Keplerian"
+  sma: 6778.0       # km  (400 km altitude LEO)
+  ecc: 0.001
+  inc: 51.6         # deg (ISS-like inclination)
+  raan: 0.0         # deg
+  aop: 0.0          # deg
+  ta: 0.0           # deg
+  dry_mass: 100.0   # kg
+  drag_area: 2.0    # m^2
+  cd: 2.2
+  srp_area: 2.0     # m^2
+  cr: 1.8
+
+propagator:
+  integrator: "PrinceDormand78"   # PrinceDormand78 | RungeKutta89 | AdamsBashforthMoulton
+  step_size: 60.0                 # seconds (output interval)
+  min_step: 0.001                 # seconds
+  max_step: 2700.0                # seconds
+  accuracy: 1.0e-12
+  duration: 86400.0               # seconds (1 day)
+
+force_model:
+  central_body: "Earth"
+  gravity:
+    model: "JGM3"                 # JGM2 | JGM3 | EGM96 | GGM02C
+    degree: 8
+    order: 8
+  drag:
+    enabled: true
+    model: "JacchiaRoberts"       # JacchiaRoberts | MSISE90 | HarrisPriester
+  third_body:
+    moon: true
+    sun: true
+    jupiter: false
+    venus: false
+  srp:
+    enabled: true
+  solid_tide:
+    enabled: false
+  ocean_tide:
+    enabled: false
+  relativity:
+    enabled: false
+
+ground_stations:
+  - name: "Tokyo"
+    lat: 35.689
+    lon: 139.692
+    alt: 0.04         # km
+    min_elevation: 5.0  # deg
+  - name: "Houston"
+    lat: 29.762
+    lon: -95.383
+    alt: 0.016        # km
+    min_elevation: 5.0  # deg
+
+maneuvers: []
+# Example maneuver entry:
+# - name: "Burn1"
+#   time: 3600.0       # elapsed seconds from epoch
+#   coordinate_system: "VNB"   # VNB | EarthMJ2000Eq
+#   dv_x: 0.05         # km/s
+#   dv_y: 0.0
+#   dv_z: 0.0
+
+visualization:
+  theme:
+    bg_color: "#0a0a0a"
+    surface_color: "#1a1a1a"
+    accent_color: "#cc0000"
+    text_color: "#ffffff"
+    grid_color: "#2a2a2a"
+    plot_bg: "#111111"
+    panel_bg: "#161616"

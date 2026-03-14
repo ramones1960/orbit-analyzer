@@ -29,6 +29,7 @@ from .math_utils import (
     beta_angle_deg,
     eclipse_state,
 )
+from .gmat_loader import GmatLoader
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +72,8 @@ class OrbitPropagator:
         self._gmat = gmat
         self._cfg = config
         self._gmat_install = Path(config["gmat"]["install_path"]).resolve()
-        self._run_id = str(int(time.time()))[-6:]  # Use last 6 digits of timestamp as unique ID
+        # Use full timestamp + random element for unique run ID
+        self._run_id = f"{int(time.time())}_{id(self) % 1000}"
 
     # ------------------------------------------------------------------
     # Public API
@@ -107,12 +109,19 @@ class OrbitPropagator:
         )
 
         _cb(0.0, "Clearing GMAT state …")
+        lock = GmatLoader.get_lock()
         log.debug("run: calling gmat.Clear()")
         try:
-            gmat.Clear()
-            log.debug("run: gmat.Clear() OK")
+            with lock:
+                if GmatLoader.is_dirty():
+                    log.warning("run: GMAT state is dirty – SKIPPING Clear() to avoid crash")
+                else:
+                    gmat.Clear()
+                    log.debug("run: gmat.Clear() OK")
+            GmatLoader.set_dirty(False)
         except Exception as exc:
             log.warning("run: gmat.Clear() raised %s – continuing", exc)
+            GmatLoader.set_dirty(True)
 
         _cb(2.0, "Building spacecraft …")
         log.debug("run: _build_spacecraft()")
@@ -142,7 +151,8 @@ class OrbitPropagator:
 
         _cb(10.0, "Initialising GMAT …")
         log.debug("run: calling gmat.Initialize()")
-        gmat.Initialize()
+        with lock:
+            gmat.Initialize()
         log.debug("run: gmat.Initialize() OK")
 
         pdprop.AddPropObject(sc)
@@ -284,13 +294,21 @@ class OrbitPropagator:
             # Step (skip step for t=0)
             if step_num > 0:
                 try:
-                    gator.Step(step_size)
+                    with GmatLoader.get_lock():
+                        gator.Step(step_size)
                 except Exception as exc:
-                    # Catch altitude limits for atmosphere models (re-entry)
+                    # Catch altitude limits and other API exceptions
                     msg = str(exc)
                     if "altitudes below 100 km" in msg or "Atmosphere model exception" in msg:
                         log.warning("Satellite re-entry detected (alt < 100km) at t=%.1f s. Stopping propagation.", elapsed)
                         break
+                    if "Accuracy settings will be violated" in msg:
+                        log.warning("Accuracy violation at t=%.1f s. Stopping propagation.", elapsed)
+                        GmatLoader.set_dirty(True)
+                        break
+                    
+                    # For other API exceptions, mark dirty and re-raise
+                    GmatLoader.set_dirty(True)
                     raise
 
             state = list(gator.GetState())
