@@ -9,6 +9,13 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 
+def _jd_to_utc(jd_series: pd.Series) -> pd.Series:
+    """Convert a Julian-date Series to UTC datetime (timezone-aware)."""
+    return pd.to_datetime(
+        (jd_series - 2440587.5) * 86400.0, unit="s", utc=True
+    )
+
+
 def make_timeseries_plots(
     df: pd.DataFrame,
     theme: dict,
@@ -31,7 +38,7 @@ def make_timeseries_plots(
     bg      = theme.get("bg_color",      "#0a0a0a")
     plot_bg = theme.get("plot_bg",       "#111111")
 
-    t_hrs = df["elapsed_sec"] / 3600.0
+    t_utc = _jd_to_utc(df["epoch_jd"])
 
     subplot_specs = [
         ("Altitude",        "alt",        "km",    "#4da6ff"),
@@ -56,21 +63,21 @@ def make_timeseries_plots(
             continue
         if col == "eclipse":
             fig.add_trace(go.Scatter(
-                x=t_hrs, y=df[col],
+                x=t_utc, y=df[col],
                 mode="lines",
                 fill="tozeroy",
                 fillcolor="rgba(80,80,120,0.4)",
                 line=dict(color=color, width=1),
                 name="Eclipse",
-                hovertemplate="t=%{x:.2f} h  state=%{y}<extra></extra>",
+                hovertemplate="%{x|%Y-%m-%d %H:%M:%S}  state=%{y}<extra></extra>",
             ), row=row_i, col=1)
         else:
             fig.add_trace(go.Scatter(
-                x=t_hrs, y=df[col],
+                x=t_utc, y=df[col],
                 mode="lines",
                 line=dict(color=color, width=1.5),
                 name=title,
-                hovertemplate=f"t=%{{x:.3f}} h  {title}=%{{y:.4g}} {unit}<extra></extra>",
+                hovertemplate=f"%{{x|%Y-%m-%d %H:%M:%S}}  {title}=%{{y:.4g}} {unit}<extra></extra>",
             ), row=row_i, col=1)
 
         fig.update_yaxes(
@@ -83,16 +90,19 @@ def make_timeseries_plots(
         )
 
     if maneuver_times:
+        epoch_jd0 = float(df["epoch_jd"].iloc[0])
         for mt in maneuver_times:
+            vline_utc = _jd_to_utc(pd.Series([epoch_jd0 + mt / 86400.0])).iloc[0]
             fig.add_vline(
-                x=mt / 3600.0,
+                x=vline_utc,
                 line=dict(color=accent, width=1.5, dash="dot"),
             )
 
     fig.update_xaxes(
-        title_text="Elapsed Time [h]",
+        title_text="UTC",
         title_font=dict(size=11, color=text_c),
         tickfont=dict(size=9, color=text_c),
+        tickformat="%Y-%m-%d\n%H:%M",
         gridcolor=grid_c,
         zeroline=False,
         row=n_rows, col=1,
@@ -122,7 +132,7 @@ def make_keplerian_plot(df: pd.DataFrame, theme: dict) -> go.Figure:
     bg      = theme.get("bg_color",      "#0a0a0a")
     plot_bg = theme.get("plot_bg",       "#111111")
 
-    t_hrs = df["elapsed_sec"] / 3600.0
+    t_utc = _jd_to_utc(df["epoch_jd"])
 
     elements = [
         ("SMA [km]",   "sma",  "#4da6ff"),
@@ -144,10 +154,11 @@ def make_keplerian_plot(df: pd.DataFrame, theme: dict) -> go.Figure:
         if col not in df.columns:
             continue
         fig.add_trace(go.Scatter(
-            x=t_hrs, y=df[col],
+            x=t_utc, y=df[col],
             mode="lines",
             line=dict(color=color, width=1.5),
             name=ylabel,
+            hovertemplate=f"%{{x|%Y-%m-%d %H:%M:%S}}  {ylabel}=%{{y:.4g}}<extra></extra>",
         ), row=r + 1, col=c + 1)
         fig.update_yaxes(
             title_text=ylabel,
@@ -158,8 +169,9 @@ def make_keplerian_plot(df: pd.DataFrame, theme: dict) -> go.Figure:
             row=r + 1, col=c + 1,
         )
         fig.update_xaxes(
-            title_text="h" if r == 2 else "",
-            tickfont=dict(size=9, color=text_c),
+            title_text="UTC" if r == 2 else "",
+            tickfont=dict(size=8, color=text_c),
+            tickformat="%Y-%m-%d\n%H:%M" if r == 2 else "%m-%d\n%H:%M",
             gridcolor=grid_c,
             zeroline=False,
             row=r + 1, col=c + 1,

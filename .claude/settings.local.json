@@ -6,7 +6,13 @@
       "Bash(cd \"C:/Users/samli/Documents/dev/orbit_analyzer\" && python -c \"\nimport ast\nwith open\\('src/visualization/plot_spatial.py', encoding='utf-8'\\) as f:\n    ast.parse\\(f.read\\(\\)\\)\nprint\\('OK'\\)\n\")",
       "Bash(cd \"C:/Users/samli/Documents/dev/orbit_analyzer\" && python -c \"\nimport ast\nfor f in ['src/visualization/plot_spatial.py', 'src/visualization/plot_timeseries.py']:\n    with open\\(f, encoding='utf-8'\\) as fh:\n        ast.parse\\(fh.read\\(\\)\\)\n    print\\('OK  ' + f\\)\n\")",
       "Bash(cd \"C:/Users/samli/Documents/dev/orbit_analyzer\" && python -c \"\nimport ast\nfor f in ['src/visualization/plot_spatial.py', 'gui/widgets/display_panel.py', 'gui/app.py']:\n    with open\\(f, encoding='utf-8'\\) as fh: ast.parse\\(fh.read\\(\\)\\)\n    print\\('OK  ' + f\\)\n\")",
-      "Bash(cd \"C:/Users/samli/Documents/dev/orbit_analyzer\" && python -c \"\nimport ast\nfiles = [\n    'src/orbit_engine/math_utils.py',\n    'src/visualization/plot_spatial.py',\n    'src/visualization/plot_timeseries.py',\n    'src/analysis/events.py',\n    'src/analysis/visibility.py',\n    'gui/widgets/display_panel.py',\n]\nfor f in files:\n    with open\\(f, encoding='utf-8'\\) as fh: ast.parse\\(fh.read\\(\\)\\)\n    print\\('OK  ' + f\\)\n\")"
+      "Bash(cd \"C:/Users/samli/Documents/dev/orbit_analyzer\" && python -c \"\nimport ast\nfiles = [\n    'src/orbit_engine/math_utils.py',\n    'src/visualization/plot_spatial.py',\n    'src/visualization/plot_timeseries.py',\n    'src/analysis/events.py',\n    'src/analysis/visibility.py',\n    'gui/widgets/display_panel.py',\n]\nfor f in files:\n    with open\\(f, encoding='utf-8'\\) as fh: ast.parse\\(fh.read\\(\\)\\)\n    print\\('OK  ' + f\\)\n\")",
+      "Bash(pip install:*)",
+      "Bash(cd:*)",
+      "Bash(python:*)",
+      "Bash(C:/Users/samli/Documents/dev/orbit_analyzer/.venv/Scripts/python.exe -m pip install -r C:/Users/samli/Documents/dev/orbit_analyzer/requirements.txt 2>&1)",
+      "Bash(C:/Users/samli/Documents/dev/orbit_analyzer/.venv/Scripts/python.exe -c \"\nfrom matplotlib.backends.backend_qtagg import FigureCanvasQTAgg\nfrom matplotlib.figure import Figure\nimport cartopy.crs as ccrs\nimport cartopy.feature as cfeature\nprint\\('cartopy', __import__\\('cartopy'\\).__version__, '— OK'\\)\nprint\\('matplotlib', __import__\\('matplotlib'\\).__version__, '— OK'\\)\n\" 2>&1)",
+      "Bash(C:/Users/samli/Documents/dev/orbit_analyzer/.venv/Scripts/python.exe -c \"import cartopy; import matplotlib; print\\('cartopy', cartopy.__version__, 'matplotlib', matplotlib.__version__\\)\" 2>&1)"
     ]
   }
 }

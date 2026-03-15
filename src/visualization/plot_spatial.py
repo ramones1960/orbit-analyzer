@@ -438,7 +438,7 @@ def make_ground_track(
     theme: dict,
     ground_stations: Optional[List[Dict[str, Any]]] = None,
 ) -> go.Figure:
-    """Create a 2D ground track plot."""
+    """Create a 2D ground track plot (static figure, no animation)."""
     accent = theme.get("accent_color", "#cc0000")
     tmpl   = _plotly_template(theme)
 
@@ -498,3 +498,301 @@ def make_ground_track(
         margin=dict(l=0, r=0, t=40, b=0),
     )
     return fig
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def make_ground_track_html(
+    df: pd.DataFrame,
+    theme: dict,
+    ground_stations: Optional[List[Dict[str, Any]]] = None,
+    hazard_areas: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Animated ground track page.
+
+    Background orbit traces are drawn from *df* (already downsampled by the
+    caller).  A separate satellite marker trace is updated each animation tick
+    via Plotly.update() so the full scene is never redrawn.
+    """
+    accent = theme.get("accent_color", "#cc0000")
+    surf   = theme.get("surface_color", "#1a1a1a")
+    text_c = theme.get("text_color",    "#ffffff")
+    border = theme.get("border_color",  "#3a3a3a")
+    grid_c = theme.get("grid_color",    "#2a3a4a")
+    tmpl   = _plotly_template(theme)
+
+    eclipse_labels = {0: "Sunlit", 1: "Penumbra", 2: "Umbra"}
+    eclipse_colors = {0: "#f0c040", 1: "#a0a0ff", 2: "#606060"}
+
+    traces: List[Any] = []
+    for state, color in eclipse_colors.items():
+        mask = df["eclipse"] == state
+        if not mask.any():
+            continue
+        seg = df[mask]
+        traces.append(go.Scattergeo(
+            lat=seg["lat"], lon=seg["lon"],
+            mode="markers",
+            marker=dict(size=2, color=color, opacity=0.8),
+            name=eclipse_labels[state],
+            hovertemplate=(
+                "lat=%{lat:.2f}°  lon=%{lon:.2f}°<br>"
+                "alt=%{customdata:.1f} km<extra></extra>"
+            ),
+            customdata=seg["alt"],
+        ))
+
+    # Hazard area polygons (filled).
+    # Plotly Scattergeo fill="toself" fills the interior when vertices are in
+    # *clockwise* geographic order.  We reverse the user-supplied vertex list
+    # so the correct (smaller) region is always shaded.
+    area_trace_indices: List[int] = []
+    if hazard_areas:
+        for area in hazard_areas:
+            if not area.get("enabled", True):
+                continue
+            verts = area.get("vertices", [])
+            if len(verts) < 3:
+                continue
+            color  = area.get("color", "#ff6600")
+            rverts = list(reversed(verts))          # clockwise → fill inside
+            lats   = [v[0] for v in rverts] + [rverts[0][0]]
+            lons   = [v[1] for v in rverts] + [rverts[0][1]]
+            area_trace_indices.append(len(traces))
+            traces.append(go.Scattergeo(
+                lat=lats, lon=lons,
+                mode="lines",
+                fill="toself",
+                fillcolor=_hex_to_rgba(color, 0.18),
+                line=dict(color=color, width=1),
+                name=str(area.get("name", "Area")),
+                hovertemplate=f"{area.get('name', 'Area')}<extra></extra>",
+            ))
+
+    if ground_stations:
+        traces.append(go.Scattergeo(
+            lat=[gs["lat"]          for gs in ground_stations],
+            lon=[gs["lon"]          for gs in ground_stations],
+            mode="markers+text",
+            marker=dict(size=10, color=accent, symbol="triangle-up"),
+            text=[gs.get("name","GS") for gs in ground_stations],
+            textposition="top center",
+            textfont=dict(color=accent, size=10),
+            name="Ground Stations",
+            hovertemplate="%{text}<br>lat=%{lat:.2f}°  lon=%{lon:.2f}°<extra></extra>",
+        ))
+
+    # Satellite marker (position updated by JS each tick)
+    r0 = df.iloc[0]
+    sat_trace_idx = len(traces)
+    traces.append(go.Scattergeo(
+        lat=[float(r0["lat"])], lon=[float(r0["lon"])],
+        mode="markers",
+        marker=dict(size=12, color=accent, symbol="star",
+                    line=dict(color="#ffffff", width=1)),
+        name="Satellite",
+        hoverinfo="skip",
+    ))
+
+    div_id = "gt-div"
+    fig = go.Figure(data=traces)
+    fig.update_layout(
+        **tmpl,
+        title=dict(text="Ground Track", font=dict(size=16, color=accent),
+                   x=0.5, xanchor="center"),
+        geo=dict(
+            showland=True,       landcolor="#1e2a3a",
+            showocean=True,      oceancolor="#0d1a2a",
+            showcoastlines=True, coastlinecolor="#405060",
+            showlakes=False,
+            showcountries=True,  countrycolor="#304050",
+            bgcolor=tmpl["paper_bgcolor"],
+            projection_type="natural earth",
+            # Lat/lon graticule grid
+            lataxis=dict(showgrid=True,  gridwidth=0.5, gridcolor=grid_c, dtick=30),
+            lonaxis=dict(showgrid=True,  gridwidth=0.5, gridcolor=grid_c, dtick=30),
+        ),
+        legend=dict(
+            bgcolor=surf, bordercolor=border, borderwidth=1,
+            font=dict(color=text_c, size=10),
+        ),
+        margin=dict(l=0, r=0, t=40, b=40),
+    )
+
+    base_html = pio.to_html(
+        fig,
+        include_plotlyjs="cdn",
+        full_html=True,
+        div_id=div_id,
+        config={"displayModeBar": True, "scrollZoom": True},
+    )
+
+    # Compact animation data: [elapsed_sec, lat, lon, alt, eclipse]
+    anim_data = [
+        [
+            round(float(r.elapsed_sec), 0),
+            round(float(r.lat),         4),
+            round(float(r.lon),         4),
+            round(float(r.alt),         1),
+            int(r.eclipse),
+        ]
+        for r in df.itertuples(index=False)
+    ]
+    n_frames      = len(anim_data)
+    epoch_unix_ms = (float(df["epoch_jd"].iloc[0]) - 2440587.5) * 86400.0 * 1000.0
+    has_areas     = len(area_trace_indices) > 0
+
+    # CSS for the areas toggle button – active = accent bg, inactive = dim
+    areas_btn_css = (
+        f"background:{accent}; color:#fff; border:none; border-radius:4px;"
+        f" padding:3px 9px; cursor:pointer; font-size:11px; flex-shrink:0;"
+    )
+
+    inject = f"""
+<style>
+#gt-bar {{
+    position: fixed; bottom: 0; left: 0; right: 0;
+    display: flex; align-items: center; gap: 8px;
+    background: rgba(22,22,22,0.96);
+    border-top: 1px solid {border};
+    padding: 6px 14px;
+    z-index: 9999;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 12px; color: {text_c};
+    box-sizing: border-box;
+}}
+.gt-btn {{
+    background: {accent}; color: #fff; border: none;
+    border-radius: 4px; padding: 4px 12px;
+    cursor: pointer; font-size: 15px; flex-shrink: 0;
+}}
+.gt-btn:hover {{ filter: brightness(1.25); }}
+#gt-slider {{
+    flex: 1; accent-color: {accent};
+    cursor: pointer; height: 4px; min-width: 0;
+}}
+#gt-info {{
+    min-width: 310px; text-align: right; flex-shrink: 0;
+    font-size: 11px; line-height: 1.4;
+}}
+#gt-speed {{
+    background: {surf}; color: {text_c};
+    border: 1px solid {border}; border-radius: 3px;
+    padding: 2px 4px; font-size: 11px; flex-shrink: 0;
+}}
+.gt-lbl {{ font-size: 11px; color: #888; flex-shrink: 0; }}
+#gt-areas-btn {{
+    {areas_btn_css}
+}}
+#gt-areas-btn.off {{
+    background: #444; color: #aaa;
+}}
+</style>
+
+<div id="gt-bar">
+  <button class="gt-btn" id="gt-play" onclick="gtToggle()">&#9654;</button>
+  <input  type="range" id="gt-slider"
+          min="0" max="{n_frames - 1}" value="0"
+          oninput="gtSeek(parseInt(this.value))">
+  <span  class="gt-lbl">Speed</span>
+  <select id="gt-speed" onchange="gtSetSpeed(this.value)">
+    <option value="1">1&times;</option>
+    <option value="2">2&times;</option>
+    <option value="5" selected>5&times;</option>
+    <option value="10">10&times;</option>
+    <option value="30">30&times;</option>
+  </select>
+  {'<button id="gt-areas-btn" onclick="gtToggleAreas()" title="Show/hide hazard area highlights">Areas</button>' if has_areas else ''}
+  <span  id="gt-info">—</span>
+</div>
+
+<script>
+(function() {{
+    const DATA        = {json.dumps(anim_data, separators=(',', ':'))};
+    const N           = DATA.length;
+    const SAT         = {sat_trace_idx};
+    const AREA_IDX    = {json.dumps(area_trace_indices)};
+    const DIV         = document.getElementById('{div_id}');
+    const ECLS        = ['Sunlit', 'Penumbra', 'Umbra'];
+    const EPOCH_MS    = {epoch_unix_ms};
+    const INTERVAL    = 33;
+
+    let idx = 0, playing = false, raf = null, lastTs = 0, speed = 5;
+    let areasVisible  = true;
+
+    function toUTC(elapsed_sec) {{
+        const d = new Date(EPOCH_MS + elapsed_sec * 1000);
+        return d.getUTCFullYear()
+            + '-' + String(d.getUTCMonth()+1).padStart(2,'0')
+            + '-' + String(d.getUTCDate()).padStart(2,'0')
+            + ' ' + String(d.getUTCHours()).padStart(2,'0')
+            + ':' + String(d.getUTCMinutes()).padStart(2,'0')
+            + ':' + String(d.getUTCSeconds()).padStart(2,'0')
+            + ' UTC';
+    }}
+
+    function render(i) {{
+        const d   = DATA[i];
+        const lat = d[1], lon = d[2], alt = d[3];
+        const utc = toUTC(d[0]);
+
+        Plotly.update(DIV,
+            {{ lat: [[lat]], lon: [[lon]] }},
+            {{}},
+            [SAT]
+        );
+
+        document.getElementById('gt-slider').value = i;
+        document.getElementById('gt-info').innerHTML =
+            '<b>' + utc + '</b>&nbsp;&nbsp;'
+            + 'Lat&nbsp;<b>' + lat.toFixed(3) + '\u00b0</b>&nbsp;&nbsp;'
+            + 'Lon&nbsp;<b>' + lon.toFixed(3) + '\u00b0</b>&nbsp;&nbsp;'
+            + 'Alt&nbsp;<b>' + alt.toFixed(1) + '&nbsp;km</b>&nbsp;&nbsp;'
+            + '(' + (ECLS[d[4]] || '?') + ')';
+    }}
+
+    function loop(ts) {{
+        if (!playing) return;
+        if (ts - lastTs >= INTERVAL) {{
+            idx = (idx + speed) % N;
+            render(idx);
+            lastTs = ts;
+        }}
+        raf = requestAnimationFrame(loop);
+    }}
+
+    window.gtToggle = function() {{
+        if (playing) {{
+            playing = false;
+            if (raf) {{ cancelAnimationFrame(raf); raf = null; }}
+            document.getElementById('gt-play').innerHTML = '&#9654;';
+        }} else {{
+            playing = true; lastTs = 0;
+            document.getElementById('gt-play').innerHTML = '&#9646;&#9646;';
+            raf = requestAnimationFrame(loop);
+        }}
+    }};
+    window.gtSeek     = function(i) {{ idx = i; render(i); }};
+    window.gtSetSpeed = function(v) {{ speed = parseInt(v); }};
+
+    window.gtToggleAreas = function() {{
+        if (!AREA_IDX.length) return;
+        areasVisible = !areasVisible;
+        Plotly.restyle(DIV, {{ visible: areasVisible }}, AREA_IDX);
+        var btn = document.getElementById('gt-areas-btn');
+        if (btn) btn.className = areasVisible ? '' : 'off';
+    }};
+
+    var checkReady = setInterval(function() {{
+        if (DIV && DIV.data) {{ clearInterval(checkReady); render(0); }}
+    }}, 100);
+}})();
+</script>
+"""
+
+    return base_html.replace("</body>", inject + "\n</body>")

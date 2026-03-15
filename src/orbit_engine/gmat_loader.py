@@ -19,6 +19,7 @@ _gmat_loaded = False
 _gmat_module = None
 _gmat_dirty = False
 _gmat_lock = threading.Lock()
+_gmat_startup_file: str = ""
 
 
 class GmatLoader:
@@ -52,6 +53,41 @@ class GmatLoader:
         global _gmat_dirty
         _gmat_dirty = dirty
 
+    @staticmethod
+    def reset():
+        """
+        Clear GMAT sandbox before a new run.
+
+        Calls gc.collect() first so that Python wrappers for C++ GMAT objects
+        from the previous run are fully destroyed before Clear() touches the
+        same memory.  Falls back to a full gmat.Setup() re-initialisation if
+        Clear() raises (known to happen with certain atmosphere models in some
+        GMAT builds).
+        """
+        import gc
+        global _gmat_module, _gmat_startup_file, _gmat_dirty
+
+        if _gmat_module is None:
+            return
+
+        gc.collect()
+        try:
+            _gmat_module.Clear()
+            _gmat_dirty = False
+            log.debug("GmatLoader.reset: gmat.Clear() OK")
+        except Exception as exc:
+            log.warning(
+                "GmatLoader.reset: gmat.Clear() raised %s – falling back to gmat.Setup()",
+                exc,
+            )
+            if not _gmat_startup_file:
+                raise RuntimeError(
+                    "gmat.Clear() failed and startup file path is unavailable for re-setup"
+                ) from exc
+            _gmat_module.Setup(_gmat_startup_file)
+            _gmat_dirty = False
+            log.debug("GmatLoader.reset: gmat.Setup() fallback OK")
+
     # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
@@ -66,7 +102,7 @@ class GmatLoader:
             ImportError: gmatpy could not be imported.
             RuntimeError: GMAT Setup() failed.
         """
-        global _gmat_loaded, _gmat_module
+        global _gmat_loaded, _gmat_module, _gmat_startup_file
         if _gmat_loaded and _gmat_module is not None:
             log.debug("GmatLoader.load: returning cached gmatpy singleton")
             self._loaded = True
@@ -80,6 +116,7 @@ class GmatLoader:
 
         _gmat_loaded = True
         _gmat_module = gmat
+        _gmat_startup_file = str(self.startup_file)
         self._loaded = True
         log.info("GMAT API loaded successfully from %s", self.install_path)
         return gmat

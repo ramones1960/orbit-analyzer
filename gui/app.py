@@ -10,6 +10,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import numpy as np
 import pandas as pd
 
 from PySide6.QtWidgets import (
@@ -56,22 +57,14 @@ class PropagationWorker(QObject):
             self.error.emit(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
 
     def _do_run(self):
-        from src.orbit_engine.gmat_loader import GmatLoader
         from src.orbit_engine.propagator import OrbitPropagator
-
-        install_path = self._config.get("gmat", {}).get("install_path", "./GMAT_R2025a")
 
         def cb(pct, msg):
             if self._stop_flag:
                 raise InterruptedError("Propagation stopped by user.")
             self.progress.emit(pct, msg)
 
-        cb(0.0, "Loading GMAT …")
-        loader = GmatLoader(install_path)
-        gmat = loader.load()
-
-        cb(2.0, "Starting propagator …")
-        prop = OrbitPropagator(gmat, self._config)
+        prop = OrbitPropagator(self._config)
         df = prop.run(progress_callback=cb)
 
         if self._stop_flag:
@@ -137,6 +130,8 @@ class MainWindow(QMainWindow):
         self.input_panel.theme_changed.connect(self._on_theme_changed)
         self.input_panel.archive_save_requested.connect(self._on_archive_save)
         self.input_panel.archive_load_requested.connect(self._on_archive_load)
+        self.input_panel.export_csv_requested.connect(self._on_export_csv)
+        self.input_panel.export_oem_requested.connect(self._on_export_oem)
         splitter.addWidget(self.input_panel)
 
         # Right: display panel
@@ -259,6 +254,8 @@ class MainWindow(QMainWindow):
             raise
         log.debug("_on_finished: _render_plots complete")
         self.input_panel.set_running(False)
+        self.input_panel.set_export_enabled(True)
+        self.input_panel.set_oem_enabled(True)
         if self.input_panel.archive_panel is not None:
             self.input_panel.archive_panel.set_save_enabled(True)
 
@@ -352,9 +349,90 @@ class MainWindow(QMainWindow):
         theme = self._theme_mgr.as_dict()
         log.debug("_on_archive_load: calling _draw_plots")
         self._draw_plots(df, events, access_windows, eclipse_stats, config, theme)
+        self.input_panel.set_export_enabled(True)
+        self.input_panel.set_oem_enabled(True)
         self.statusBar().showMessage(
             f"Loaded archive: {entry_id}  –  {len(df)} steps"
         )
+
+    # ------------------------------------------------------------------
+    # CSV export
+    # ------------------------------------------------------------------
+
+    @Slot()
+    def _on_export_csv(self):
+        if self._df is None:
+            QMessageBox.information(self, "No Data", "Run a propagation first.")
+            return
+
+        from PySide6.QtWidgets import QFileDialog
+        dir_path = QFileDialog.getExistingDirectory(
+            self, "Select Export Directory", str(Path.home())
+        )
+        if not dir_path:
+            return
+
+        out = Path(dir_path)
+        exported = []
+
+        # 1. Orbit state vectors + Keplerian elements (full DataFrame)
+        p = out / "orbit_states.csv"
+        self._df.to_csv(p, index=False)
+        exported.append(p.name)
+
+        # 2. Ground-station access windows
+        if self._last_access_windows:
+            p = out / "access_windows.csv"
+            pd.DataFrame(self._last_access_windows).to_csv(p, index=False)
+            exported.append(p.name)
+
+        # 3. Orbital events
+        if self._last_events:
+            p = out / "orbital_events.csv"
+            pd.DataFrame(self._last_events).to_csv(p, index=False)
+            exported.append(p.name)
+
+        # 4. Eclipse statistics (key-value)
+        if self._last_eclipse_stats:
+            p = out / "eclipse_stats.csv"
+            rows = [{"metric": k, "value": v}
+                    for k, v in self._last_eclipse_stats.items()]
+            pd.DataFrame(rows).to_csv(p, index=False)
+            exported.append(p.name)
+
+        log.info("_on_export_csv: wrote %s to %s", exported, dir_path)
+        self.statusBar().showMessage(
+            f"Exported {len(exported)} CSV file(s) to {dir_path}"
+        )
+
+    # ------------------------------------------------------------------
+    # OEM export
+    # ------------------------------------------------------------------
+
+    @Slot(str)
+    def _on_export_oem(self, frame: str):
+        if self._df is None:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save OEM File", f"{self._config.get('spacecraft',{}).get('name','satellite')}.oem",
+            "OEM Files (*.oem);;Text Files (*.txt);;All Files (*)"
+        )
+        if not path:
+            return
+        from src.io.oem_writer import make_oem
+        self.statusBar().showMessage(f"Generating OEM ({frame}) …")
+        QApplication.processEvents()
+        try:
+            text = make_oem(self._df, self._config, frame)
+        except Exception as exc:
+            log.exception("OEM generation failed")
+            QMessageBox.critical(self, "OEM Error", str(exc))
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        log.info("_on_export_oem: wrote %d bytes to %s", len(text), path)
+        self.statusBar().showMessage(f"OEM exported ({frame}): {path}")
 
     # ------------------------------------------------------------------
     # Plot rendering
@@ -396,6 +474,39 @@ class MainWindow(QMainWindow):
         theme = self._theme_mgr.as_dict()
         self._draw_plots(df, events_list, access_windows, ecl_stats, config, theme)
 
+    # Maximum number of rows passed to Plotly-based views.
+    # QWebEngineView.setHtml() silently truncates HTML > ~2 MB; keeping the
+    # embedded JSON below that limit avoids the "24-hour only" symptom that
+    # appears when a large propagation arc fills the buffer.
+    _MAX_PLOT_ROWS = 8_000
+
+    @staticmethod
+    def _downsample(df: pd.DataFrame, max_rows: int) -> pd.DataFrame:
+        """
+        Reduce df to at most max_rows while keeping eclipse-transition rows so
+        the ground track / time-series eclipse colouring stays accurate.
+        """
+        n = len(df)
+        if n <= max_rows:
+            return df
+
+        # Always keep first, last, and every row where eclipse state changes
+        ecl = df["eclipse"].values
+        transitions = set(
+            [0, n - 1]
+            + list((ecl[:-1] != ecl[1:]).nonzero()[0] + 1)
+            + list((ecl[:-1] != ecl[1:]).nonzero()[0])
+        )
+
+        # Fill the remaining slots with uniformly spaced indices
+        uniform = set(
+            int(i) for i in
+            np.linspace(0, n - 1, max_rows - len(transitions))
+        )
+        keep = sorted(transitions | uniform)
+        log.debug("_downsample: %d → %d rows", n, len(keep))
+        return df.iloc[keep].reset_index(drop=True)
+
     def _draw_plots(
         self,
         df: pd.DataFrame,
@@ -407,31 +518,50 @@ class MainWindow(QMainWindow):
     ):
         """Render every visualization tab from already-computed data."""
         log.debug("_draw_plots: starting visualisation")
-        from src.visualization.plot_spatial import make_3d_orbit_html, make_ground_track
+        from src.analysis.hazard_areas import find_area_passes
         from src.visualization.plot_timeseries import make_timeseries_plots, make_keplerian_plot
 
         gs_list        = config.get("ground_stations", [])
         maneuver_times = [float(m.get("time", 0)) for m in (config.get("maneuvers") or [])]
 
-        log.debug("_draw_plots: building 3D orbit HTML")
-        html_3d = make_3d_orbit_html(df, theme, maneuver_times=maneuver_times, events=events_list)
-        self.display_panel.show_orbit3d_html(html_3d)
+        # Plotly views embed all data as inline JSON; downsample so the HTML
+        # stays within QWebEngineView.setHtml()'s ~2 MB content limit.
+        df_plot = self._downsample(df, self._MAX_PLOT_ROWS)
+        log.debug("_draw_plots: df for Plotly: %d rows (original %d)", len(df_plot), len(df))
+
+        log.debug("_draw_plots: handing 3D orbit data to display panel")
+        # 3D / WebGL view: pass full df — GPU handles it natively
+        self.display_panel.show_orbit3d_data(df, theme,
+                                              maneuver_times=maneuver_times,
+                                              events=events_list)
         log.debug("_draw_plots: 3D orbit done")
 
+        hazard_areas = config.get("hazard_areas", [])
+
         log.debug("_draw_plots: building ground track")
-        fig_gt = make_ground_track(df, theme, ground_stations=gs_list)
-        self.display_panel.show_ground_track(fig_gt)
+        self.display_panel.show_ground_track(
+            df_plot, theme,
+            ground_stations=gs_list,
+            hazard_areas=hazard_areas,
+        )
 
         log.debug("_draw_plots: building time series")
-        fig_ts = make_timeseries_plots(df, theme, maneuver_times=maneuver_times)
+        fig_ts = make_timeseries_plots(df_plot, theme, maneuver_times=maneuver_times)
         self.display_panel.show_timeseries(fig_ts)
 
         log.debug("_draw_plots: building Keplerian plot")
-        fig_kep = make_keplerian_plot(df, theme)
+        fig_kep = make_keplerian_plot(df_plot, theme)
         self.display_panel.show_keplerian(fig_kep)
 
+        log.debug("_draw_plots: computing area passes")
+        area_passes = find_area_passes(df, hazard_areas)
+        log.info("_draw_plots: %d area passes found", len(area_passes))
+
         log.debug("_draw_plots: building timeline / events")
-        self.display_panel.show_events(events_list, access_windows, ecl_stats, theme)
+        self.display_panel.show_events(
+            events_list, access_windows, ecl_stats, theme,
+            area_passes=area_passes,
+        )
 
         log.info("_draw_plots: all visualisation tabs updated")
 

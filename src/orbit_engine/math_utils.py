@@ -116,8 +116,8 @@ def jd_to_datetime(jd: float) -> datetime:
 
 
 def jd_to_utc_str(jd: float, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
-    """Convert Julian Date to a UTC string (default: '2024-01-01 12:34:56 UTC')."""
-    return jd_to_datetime(jd).strftime(fmt) + " UTC"
+    """Convert Julian Date to a UTC string (default: '2024-01-01 12:34:56')."""
+    return jd_to_datetime(jd).strftime(fmt)
 
 
 def elapsed_to_utc_str(epoch_jd: float, elapsed_sec: float,
@@ -341,6 +341,86 @@ def eclipse_state(r_sat: np.ndarray, r_sun: np.ndarray) -> int:
     elif r_perp < r_penumbra:
         return 1   # penumbra
     return 0       # sunlit
+
+
+def keplerian_to_cartesian(sma: float, ecc: float, inc_deg: float,
+                           raan_deg: float, aop_deg: float, ta_deg: float,
+                           mu: float = MU_EARTH):
+    """
+    Convert Keplerian elements to ECI Cartesian state vector.
+
+    Args:
+        sma: Semi-major axis [km]
+        ecc: Eccentricity
+        inc_deg, raan_deg, aop_deg, ta_deg: Angles [deg]
+        mu: Gravitational parameter [km^3/s^2]
+
+    Returns:
+        r [km], v [km/s] as (3,) arrays
+    """
+    inc  = np.radians(inc_deg)
+    raan = np.radians(raan_deg)
+    aop  = np.radians(aop_deg)
+    ta   = np.radians(ta_deg)
+
+    p = sma * (1.0 - ecc ** 2)
+    r_mag = p / (1.0 + ecc * np.cos(ta))
+
+    # Perifocal frame
+    r_pf = r_mag * np.array([np.cos(ta), np.sin(ta), 0.0])
+    v_pf = np.sqrt(mu / p) * np.array([-np.sin(ta), ecc + np.cos(ta), 0.0])
+
+    # Rotation matrix: perifocal → ECI
+    cr, sr = np.cos(raan), np.sin(raan)
+    co, so = np.cos(aop),  np.sin(aop)
+    ci, si = np.cos(inc),  np.sin(inc)
+
+    R = np.array([
+        [cr*co - sr*so*ci,  -cr*so - sr*co*ci,  sr*si],
+        [sr*co + cr*so*ci,  -sr*so + cr*co*ci, -cr*si],
+        [so*si,              co*si,              ci   ],
+    ])
+
+    return R @ r_pf, R @ v_pf
+
+
+def moon_position_eci(jd: float) -> np.ndarray:
+    """
+    Approximate Moon position in ECI (J2000) [km].
+    Accuracy: ~1000 km  (low-precision analytical model, sufficient for third-body
+    perturbations).
+    """
+    T   = (jd - 2451545.0) / 36525.0
+    # Mean longitude, anomaly, argument of latitude (deg → rad)
+    L0  = np.radians(218.3165 + 481267.8813 * T)
+    M   = np.radians(134.9634 + 477198.8676 * T)
+    F   = np.radians(93.2721  + 483202.0175 * T)
+    D   = np.radians(297.8502 + 445267.1115 * T)
+
+    # Ecliptic longitude (rad)
+    lon = L0 + np.radians(
+        6.289 * np.sin(M)
+        - 1.274 * np.sin(2*D - M)
+        + 0.658 * np.sin(2*D)
+        - 0.214 * np.sin(2*M)
+        - 0.186 * np.sin(np.radians(357.5291 + 35999.0503 * T))  # Sun mean anomaly
+        - 0.114 * np.sin(2*F)
+    )
+    # Ecliptic latitude (rad)
+    lat = np.radians(5.128 * np.sin(F) + 0.280 * np.sin(M + F) - 0.277 * np.sin(M - F))
+    # Distance (km)
+    dist = 385000.56 + (-20905.355 * np.cos(M)
+                        - 3699.111 * np.cos(2*D - M)
+                        - 2955.968 * np.cos(2*D)
+                        -  569.925 * np.cos(2*M))
+
+    eps = np.radians(23.439291 - 0.013004 * T)  # obliquity
+    cos_lat = np.cos(lat)
+    return np.array([
+        dist * cos_lat * np.cos(lon),
+        dist * (np.cos(eps) * cos_lat * np.sin(lon) - np.sin(eps) * np.sin(lat)),
+        dist * (np.sin(eps) * cos_lat * np.sin(lon) + np.cos(eps) * np.sin(lat)),
+    ])
 
 
 def elevation_azimuth(r_sat_eci: np.ndarray, jd: float,
